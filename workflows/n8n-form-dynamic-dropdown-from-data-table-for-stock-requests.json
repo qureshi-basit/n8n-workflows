@@ -177,13 +177,13 @@
               "id": "k3",
               "name": "stock_keeper_email",
               "type": "string",
-              "value": "stock-keeper@example.com"
+              "value": "YOUR_STOCK_KEEPER_EMAIL"
             },
             {
               "id": "k4",
               "name": "from_email",
               "type": "string",
-              "value": "Stock Room <stock-room@example.com>"
+              "value": "Stock Room <YOUR_SENDER_EMAIL>"
             },
             {
               "id": "k5",

@@ -1,0 +1,1384 @@
+{
+  "name": "Listmonk Welcome Email Sequence for New Subscribers",
+  "nodes": [
+    {
+      "id": "z1-01",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "z1-02",
+      "name": "Sequence Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "listmonk_url",
+              "type": "string",
+              "value": "https://YOUR_LISTMONK_DOMAIN"
+            },
+            {
+              "id": "s2",
+              "name": "list_id",
+              "type": "number",
+              "value": 0
+            },
+            {
+              "id": "s3",
+              "name": "steps",
+              "type": "array",
+              "value": "[\n  {\n    \"template_id\": 0,\n    \"wait_days\": 0\n  },\n  {\n    \"template_id\": 0,\n    \"wait_days\": 1\n  },\n  {\n    \"template_id\": 0,\n    \"wait_days\": 3\n  }\n]"
+            },
+            {
+              "id": "s4",
+              "name": "unsubscribe_url",
+              "type": "string",
+              "value": "https://YOUR_N8N_DOMAIN/webhook/listmonk-unsubscribe"
+            },
+            {
+              "id": "s5",
+              "name": "alert_from",
+              "type": "string",
+              "value": "YOUR_SENDER_EMAIL"
+            },
+            {
+              "id": "s6",
+              "name": "alert_to",
+              "type": "string",
+              "value": "YOUR_ALERT_EMAIL"
+            },
+            {
+              "id": "s7",
+              "name": "max_emails_per_run",
+              "type": "number",
+              "value": 100
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "z1-03",
+      "name": "Check Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Stop with a clear message before anything is read or sent.\nconst s = $input.first().json;\nconst problems = [];\nconst url = (v) => /^https?:\\/\\/[^\\s/]+/.test(String(v)) && !String(v).includes('YOUR_');\nconst email = (v) => /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(String(v).trim());\nif (!url(s.listmonk_url)) problems.push('listmonk_url must be the address of your Listmonk server');\nif (!url(s.unsubscribe_url)) problems.push('unsubscribe_url must be the production URL of \"Unsubscribe Link Opened\"');\nif (!Number.isInteger(s.list_id) || s.list_id < 1) problems.push('list_id must be the numeric ID of one list');\nif (!email(s.alert_from) || !email(s.alert_to)) problems.push('alert_from and alert_to must each be one plain email address');\nif (!Number.isInteger(s.max_emails_per_run) || s.max_emails_per_run < 1) problems.push('max_emails_per_run must be a whole number of 1 or more');\nconst steps = Array.isArray(s.steps) ? s.steps : [];\nif (!steps.length) problems.push('steps needs at least one email');\nsteps.forEach((x, i) => {\n  if (!Number.isInteger(x?.template_id) || x.template_id < 1) problems.push(`step ${i + 1}: template_id must be the numeric ID of a transactional template`);\n  if (typeof x?.wait_days !== 'number' || !(x.wait_days >= 0 && x.wait_days <= 365)) problems.push(`step ${i + 1}: wait_days must be a number from 0 to 365`);\n});\nif (problems.length) throw new Error('Fix Sequence Settings: ' + problems.join('; '));\nreturn [{ json: { ...s, listmonk_url: s.listmonk_url.trim().replace(/\\/+$/, ''), unsubscribe_url: s.unsubscribe_url.trim(), alert_from: s.alert_from.trim(), alert_to: s.alert_to.trim() } }];"
+      }
+    },
+    {
+      "id": "z1-04",
+      "name": "Create Tables If Missing",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS listmonk_sequence_lists (\n  list_id int PRIMARY KEY,\n  list_uuid text NOT NULL,\n  listmonk_url text NOT NULL,\n  started_at timestamptz NOT NULL DEFAULT now()\n);\nCREATE TABLE IF NOT EXISTS listmonk_sequence_members (\n  list_id int NOT NULL,\n  subscriber_id int NOT NULL,\n  status text NOT NULL, -- existing, waiting, active, done, stopped, failed\n  next_step int NOT NULL DEFAULT 1,\n  next_send_at timestamptz,\n  attempts int NOT NULL DEFAULT 0,\n  claimed_at timestamptz,\n  last_sent_at timestamptz,\n  detail text,\n  token text NOT NULL UNIQUE DEFAULT gen_random_uuid()::text,\n  first_seen_at timestamptz NOT NULL DEFAULT now(),\n  PRIMARY KEY (list_id, subscriber_id)\n);\nCREATE TABLE IF NOT EXISTS listmonk_sequence_problems (\n  id bigserial PRIMARY KEY,\n  list_id int NOT NULL,\n  problem text NOT NULL,\n  created_at timestamptz NOT NULL DEFAULT now(),\n  reported_at timestamptz\n);",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-05",
+      "name": "Get List Settings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueErrorOutput",
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Check Settings').first().json.listmonk_url }}/api/lists/{{ $('Check Settings').first().json.list_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-06",
+      "name": "Get All List Members",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueErrorOutput",
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Check Settings').first().json.listmonk_url }}/api/subscribers",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "list_id",
+              "value": "={{ $('Check Settings').first().json.list_id }}"
+            },
+            {
+              "name": "per_page",
+              "value": "all"
+            }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-07",
+      "name": "Find Who Can Get Emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "onError": "continueErrorOutput",
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Double opt-in lists need a confirmed subscription. Single opt-in lists leave people \"unconfirmed\", which is normal there.\nconst list = $('Get List Settings').first().json.data;\nconst data = $input.first().json.data;\nif (!['single', 'double'].includes(list?.optin) || !list.uuid || !Array.isArray(data?.results)) throw new Error('Listmonk sent an answer this workflow does not understand.');\nif (data.results.length !== data.total) throw new Error(`Listmonk returned ${data.results.length} of ${data.total} list members, so this run was skipped.`);\nconst allowed = list.optin === 'double' ? ['confirmed'] : ['confirmed', 'unconfirmed'];\nconst members = data.results.map((p) => {\n  const sub = (p.lists || []).find((l) => l.id === list.id);\n  return { id: p.id, ok: p.status === 'enabled' && allowed.includes(sub?.subscription_status) };\n});\nreturn [{ json: { allowed, members } }];"
+      }
+    },
+    {
+      "id": "z1-08",
+      "name": "Save New Members",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- First run for a list: everyone already on it is saved as \"existing\" and never emailed.\n-- Later runs: people not seen before are saved as \"waiting\", and become \"active\" once they can get emails.\n-- The list UUID shows if this ID now means another list, for example on another server. Then nothing is saved.\nWITH known AS (SELECT 1 FROM listmonk_sequence_lists WHERE list_id = $1::int),\nlist AS (\n  INSERT INTO listmonk_sequence_lists (list_id, listmonk_url, list_uuid) VALUES ($1::int, $2, $5)\n  ON CONFLICT (list_id) DO UPDATE SET listmonk_url = EXCLUDED.listmonk_url\n  WHERE listmonk_sequence_lists.list_uuid = EXCLUDED.list_uuid\n  RETURNING 1\n),\nm AS (\n  SELECT id, ok FROM jsonb_to_recordset($3::jsonb) AS r(id int, ok boolean)\n  WHERE EXISTS (SELECT 1 FROM list)\n),\nadded AS (\n  INSERT INTO listmonk_sequence_members (list_id, subscriber_id, status, next_send_at)\n  SELECT $1::int, m.id,\n    CASE WHEN NOT EXISTS (SELECT 1 FROM known) THEN 'existing' WHEN m.ok THEN 'active' ELSE 'waiting' END,\n    CASE WHEN EXISTS (SELECT 1 FROM known) AND m.ok THEN now() + $4::float8 * interval '1 day' END\n  FROM m\n  ON CONFLICT DO NOTHING\n  RETURNING status\n),\nconfirmed AS (\n  UPDATE listmonk_sequence_members s\n  SET status = 'active', next_send_at = now() + $4::float8 * interval '1 day'\n  FROM m\n  WHERE s.list_id = $1::int AND s.subscriber_id = m.id AND s.status = 'waiting' AND m.ok\n  RETURNING 1\n)\nSELECT EXISTS (SELECT 1 FROM list) AS same_list,\n  NOT EXISTS (SELECT 1 FROM known) AS first_run,\n  (SELECT count(*) FROM added WHERE status = 'existing')::int AS existing_members_skipped,\n  (SELECT count(*) FROM added WHERE status = 'active')::int AS new_members_started,\n  (SELECT count(*) FROM added WHERE status = 'waiting')::int AS new_members_waiting,\n  (SELECT count(*) FROM confirmed)::int AS waiting_members_started;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id, $('Check Settings').first().json.listmonk_url, JSON.stringify($json.members), $('Check Settings').first().json.steps[0].wait_days, $('Get List Settings').first().json.data.uuid] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-09",
+      "name": "Same List as Before?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-8",
+              "leftValue": "={{ $json.same_list }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-10",
+      "name": "Flag Interrupted Sends",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- n8n stopped between sending and saving: nobody knows if the email went out, so a person decides.\nWITH f AS (\n  UPDATE listmonk_sequence_members\n  SET status = 'failed', detail = 'interrupted while sending step ' || next_step\n  WHERE list_id = $1::int AND status = 'active' AND claimed_at < now() - interval '1 hour'\n  RETURNING subscriber_id, next_step\n), p AS (\n  INSERT INTO listmonk_sequence_problems (list_id, problem)\n  SELECT $1::int, 'Subscriber ' || subscriber_id || ': n8n stopped while sending step ' || next_step || '. It may or may not have been sent, so the sequence is on hold.' FROM f\n)\nSELECT count(*)::int AS interrupted FROM f;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-11",
+      "name": "Claim Next Due Email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        0,
+        480
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- One person per pass, so a crash can affect one email at most. SKIP LOCKED keeps overlapping runs apart.\nUPDATE listmonk_sequence_members\nSET claimed_at = clock_timestamp()\nWHERE (list_id, subscriber_id) IN (\n  SELECT list_id, subscriber_id FROM listmonk_sequence_members\n  WHERE list_id = $1::int AND status = 'active' AND claimed_at IS NULL AND next_send_at <= now() AND $2::int < $3::int\n  ORDER BY next_send_at, subscriber_id\n  LIMIT 1\n  FOR UPDATE SKIP LOCKED\n)\nRETURNING subscriber_id, next_step, token, claimed_at::text AS claimed_at;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id, $runIndex, $('Check Settings').first().json.max_emails_per_run] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-12",
+      "name": "Is an Email Due?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        220,
+        480
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-11",
+              "leftValue": "={{ $json.subscriber_id !== undefined }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-13",
+      "name": "Check Subscriber Again",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        440,
+        480
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Check Settings').first().json.listmonk_url }}/api/subscribers/{{ $json.subscriber_id }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-14",
+      "name": "Decide Whether to Send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        480
+      ],
+      "parameters": {
+        "jsCode": "// Listmonk's send call does not check for unsubscribed or blocklisted people, so it is done here.\nconst due = $('Claim Next Due Email').first().json;\nconst cfg = $('Check Settings').first().json;\nconst allowed = $('Find Who Can Get Emails').first().json.allowed;\nconst res = $input.first().json;\nconst person = res.body?.data;\nconst message = String(res.body?.message || res.error?.message || res.error || '');\nconst step = cfg.steps[due.next_step - 1];\nlet outcome = 'send', detail = '';\nif (!step) { outcome = 'finished'; detail = 'no more steps'; }\nelse if (res.statusCode === 200 && person?.id === due.subscriber_id) {\n  const sub = (person.lists || []).find((l) => l.id === cfg.list_id);\n  if (person.status !== 'enabled') { outcome = 'stopped'; detail = 'subscriber is ' + person.status; }\n  else if (!sub) { outcome = 'stopped'; detail = 'no longer on the list'; }\n  else if (!allowed.includes(sub.subscription_status)) { outcome = 'stopped'; detail = 'subscription is ' + sub.subscription_status; }\n}\n// Listmonk translates its messages, so only the status code and the ID in the message are compared.\nelse if (res.statusCode === 400 && message.includes(`(${due.subscriber_id}:`)) { outcome = 'stopped'; detail = 'subscriber was deleted'; }\nelse if (res.statusCode === 403 && message.includes('subscriber: ' + due.subscriber_id)) { outcome = 'stopped'; detail = 'no longer on a list this API user can see'; }\nelse { outcome = 'listmonk_down'; detail = message || 'HTTP ' + res.statusCode; }\nreturn [{ json: { ...due, outcome, detail: String(detail).slice(0, 300), template_id: step?.template_id, unsubscribe_link: cfg.unsubscribe_url + '?id=' + due.token } }];"
+      }
+    },
+    {
+      "id": "z1-15",
+      "name": "Still Subscribed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        480
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-14",
+              "leftValue": "={{ $json.outcome === 'send' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-16",
+      "name": "Send Email with Listmonk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1100,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Check Settings').first().json.listmonk_url }}/api/tx",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  subscriber_id: $json.subscriber_id,\n  template_id: $json.template_id,\n  content_type: 'html',\n  data: { unsubscribe_url: $json.unsubscribe_link, step: $json.next_step },\n  headers: [\n    { 'List-Unsubscribe': '<' + $json.unsubscribe_link + '>' },\n    { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }\n  ]\n}) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-17",
+      "name": "Read Send Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// Decide what the answer means. When it is unclear whether the email was queued, never send it again automatically.\nconst due = $('Decide Whether to Send').first().json;\nconst res = $input.first().json;\nconst message = String(res.body?.message || res.error?.message || res.error || 'HTTP ' + res.statusCode).slice(0, 300);\nlet outcome, detail = message;\nif (res.statusCode === 200 && res.body?.data === true) { outcome = 'sent'; detail = ''; }\nelse if (res.statusCode === 400) outcome = message.includes(`(${due.subscriber_id}:`) ? 'stopped' : 'template_problem'; // 400 = nothing was sent\nelse if ([401, 403, 404, 429, 503].includes(res.statusCode)) outcome = 'listmonk_down';\nelse if (res.statusCode === undefined && /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|refused the connection/i.test(JSON.stringify(res))) outcome = 'listmonk_down';\nelse if (res.statusCode === undefined || res.statusCode === 200 || res.statusCode === 502 || res.statusCode === 504) outcome = 'unclear';\nelse outcome = 'rejected';\nreturn [{ json: { ...due, outcome, detail } }];"
+      }
+    },
+    {
+      "id": "z1-18",
+      "name": "Save Email Result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1540,
+        480
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Only the run that claimed this person may save. No wait for a next step means this was the last one.\nWITH u AS (\n  UPDATE listmonk_sequence_members SET\n    claimed_at = NULL,\n    status = CASE\n      WHEN $4 = 'sent' THEN CASE WHEN $6::float8 IS NULL THEN 'done' ELSE 'active' END\n      WHEN $4 = 'finished' THEN 'done'\n      WHEN $4 = 'stopped' THEN 'stopped'\n      WHEN $4 = 'unclear' OR ($4 = 'rejected' AND attempts >= 2) THEN 'failed'\n      ELSE status END,\n    next_step = CASE WHEN $4 = 'sent' THEN next_step + 1 ELSE next_step END,\n    attempts = CASE WHEN $4 = 'sent' THEN 0 WHEN $4 = 'rejected' THEN attempts + 1 ELSE attempts END,\n    last_sent_at = CASE WHEN $4 = 'sent' THEN now() ELSE last_sent_at END,\n    next_send_at = CASE\n      WHEN $4 = 'sent' THEN now() + $6::float8 * interval '1 day'\n      WHEN $4 = 'listmonk_down' THEN now() -- back of the queue, so one person can never block the others\n      ELSE now() + interval '1 hour' END,\n    detail = NULLIF($5, '')\n  WHERE list_id = $1::int AND subscriber_id = $2::int AND claimed_at = $3::timestamptz AND status <> 'stopped'\n  RETURNING subscriber_id, next_step, status, attempts\n), p AS (\n  INSERT INTO listmonk_sequence_problems (list_id, problem)\n  SELECT $1::int, x.problem FROM (SELECT CASE\n    WHEN $4 = 'template_problem' THEN 'Step ' || next_step || ': ' || $5 || '. Waiting emails are tried again every hour.'\n    WHEN $4 = 'listmonk_down' THEN 'Listmonk did not accept requests: ' || $5 || '. Sending stopped for this run and is tried again on the next one.'\n    WHEN $4 = 'unclear' THEN 'Subscriber ' || subscriber_id || ', step ' || next_step || ': no clear answer (' || $5 || '). It may or may not have been sent, so the sequence is on hold.'\n    WHEN $4 = 'rejected' AND status = 'failed' THEN 'Subscriber ' || subscriber_id || ', step ' || next_step || ': refused 3 times (' || $5 || '), so the sequence is on hold.'\n    END AS problem FROM u) x\n  WHERE x.problem IS NOT NULL AND NOT EXISTS (\n    SELECT 1 FROM listmonk_sequence_problems e WHERE e.list_id = $1::int AND e.problem = x.problem AND e.created_at > now() - interval '6 hours')\n)\nSELECT $4 <> 'listmonk_down' AS keep_going, (SELECT status FROM u) AS status;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id, $json.subscriber_id, $json.claimed_at, $json.outcome, $json.detail, $('Check Settings').first().json.steps[$json.next_step]?.wait_days ?? null] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-19",
+      "name": "Keep Going?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        480
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-18",
+              "leftValue": "={{ $json.keep_going }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-20",
+      "name": "Record Run Problem",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        0,
+        1000
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- The same problem is reported at most once every 6 hours.\nINSERT INTO listmonk_sequence_problems (list_id, problem)\nSELECT $1::int, $2 WHERE NOT EXISTS (\n  SELECT 1 FROM listmonk_sequence_problems WHERE list_id = $1::int AND problem = $2 AND created_at > now() - interval '6 hours')\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id, $json.same_list === false ? 'Nothing was sent: list ' + $('Check Settings').first().json.list_id + ' is not the same list as before. It is probably on another Listmonk server. To use it, delete the rows with this list_id from listmonk_sequence_members and listmonk_sequence_lists. The next run then records everyone on it without emailing them.' : 'This run could not read the list from Listmonk: ' + String($json.error?.message || $json.error || 'unknown error').slice(0, 300)] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-21",
+      "name": "Get Unreported Problems",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        440,
+        1000
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT count(*)::int AS problems, max(id)::text AS last_id, string_agg('- ' || problem, E'\\n' ORDER BY id) AS report\nFROM (SELECT id, problem FROM listmonk_sequence_problems WHERE list_id = $1::int AND reported_at IS NULL ORDER BY id LIMIT 100) p\nHAVING count(*) > 0;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-22",
+      "name": "Email Problem Report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        660,
+        1000
+      ],
+      "parameters": {
+        "fromEmail": "={{ $('Check Settings').first().json.alert_from }}",
+        "toEmail": "={{ $('Check Settings').first().json.alert_to }}",
+        "subject": "=Listmonk welcome sequence: {{ $json.problems }} problem(s) on list {{ $('Check Settings').first().json.list_id }}",
+        "emailFormat": "text",
+        "text": "={{ $json.report }}\n\nPeople on hold have status \"failed\" in the table listmonk_sequence_members.",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "smtp": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-23",
+      "name": "Mark Problems Reported",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        1000
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE listmonk_sequence_problems SET reported_at = now()\nWHERE list_id = $1::int AND reported_at IS NULL AND id <= $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$('Check Settings').first().json.list_id, $('Get Unreported Problems').first().json.last_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-24",
+      "name": "Unsubscribe Link Opened",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1400
+      ],
+      "parameters": {
+        "multipleMethods": true,
+        "httpMethod": [
+          "GET",
+          "POST"
+        ],
+        "path": "listmonk-unsubscribe",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-25",
+      "name": "Show Confirm Button",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        1300
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Unsubscribe</title></head><body style=\"font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5\"><h1>Unsubscribe</h1><p>Stop receiving emails from this list?</p><form method=\"post\"><button type=\"submit\" style=\"font-size:1rem;padding:.6rem 1.2rem\">Yes, unsubscribe me</button></form></body></html>",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "z1-26",
+      "name": "Stop Sequence for This Person",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "onError": "continueErrorOutput",
+      "position": [
+        220,
+        1500
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH t AS (\n  UPDATE listmonk_sequence_members SET status = 'stopped', claimed_at = NULL, detail = 'used the unsubscribe link'\n  WHERE token = $1\n  RETURNING list_id, subscriber_id\n)\nSELECT t.list_id, t.subscriber_id, l.listmonk_url\nFROM (SELECT 1) one LEFT JOIN t ON true LEFT JOIN listmonk_sequence_lists l ON l.list_id = t.list_id;",
+        "options": {
+          "queryReplacement": "={{ [String($json.query.id ?? '')] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-27",
+      "name": "Is the Link Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        1500
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-26",
+              "leftValue": "={{ Boolean($json.subscriber_id) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-28",
+      "name": "Unsubscribe in Listmonk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        660,
+        1420
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $json.listmonk_url }}/api/subscribers/lists",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ ids: [$json.subscriber_id], action: 'unsubscribe', target_list_ids: [$json.list_id] }) }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth"
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-29",
+      "name": "Did Listmonk Save It?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        1420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-28",
+              "leftValue": "={{ $json.statusCode === 200 || ($json.statusCode === 403 && String($json.body?.message).includes('subscriber: ' + $('Is the Link Valid?').first().json.subscriber_id)) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "z1-30",
+      "name": "Show Unsubscribed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1100,
+        1320
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>You are unsubscribed</title></head><body style=\"font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5\"><h1>You are unsubscribed</h1><p>You will not receive any more emails from this list.</p></body></html>",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "z1-31",
+      "name": "Record Failed Unsubscribe",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "onError": "continueRegularOutput",
+      "position": [
+        1100,
+        1500
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO listmonk_sequence_problems (list_id, problem)\nVALUES ($1::int, 'Subscriber ' || $2 || ' used the unsubscribe link, but Listmonk did not save it. Their sequence is stopped. Unsubscribe them in Listmonk by hand.')\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$('Is the Link Valid?').first().json.list_id, $('Is the Link Valid?').first().json.subscriber_id] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "z1-32",
+      "name": "Show Try Again",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1320,
+        1500
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>That did not work</title></head><body style=\"font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5\"><h1>That did not work</h1><p>We could not finish your request. Please open the link again in a few minutes.</p></body></html>",
+        "options": {
+          "responseCode": 503,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "z1-33",
+      "name": "Mark Run as Failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        1500
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Unsubscribe not finished for the link with id {{ $('Unsubscribe Link Opened').first().json.query.id }}. Unsubscribe this person in Listmonk by hand. The id is the token in listmonk_sequence_members."
+      }
+    },
+    {
+      "id": "z1-34",
+      "name": "Show Link Not Valid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        660,
+        1640
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>This link is not valid</title></head><body style=\"font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5\"><h1>This link is not valid</h1><p>Please use the unsubscribe link from your latest email.</p></body></html>",
+        "options": {
+          "responseCode": 404,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "z1-35",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -640,
+        -180
+      ],
+      "parameters": {
+        "content": "## Send a welcome series from Listmonk\n\nListmonk has no autoresponder. This workflow adds a single welcome email, or a series over several days.\n\n### How it works\n1. Every 15 minutes it compares one Listmonk list with the people saved in Postgres.\n2. **People already on the list at the first run are never emailed**, even if they confirm or rejoin later.\n3. New people start the series once. Double opt-in lists wait for the confirmation.\n4. Due emails go out through Listmonk, after one more check that the person is still subscribed.\n5. Problems are emailed to you. Wrong settings, or Postgres or SMTP being down, are not: the run shows an error in n8n.\n\n\"Sent\" means Listmonk accepted the email. Later failures show only in Listmonk. Tested with Listmonk 6.2.0 and 7.0.0-beta.3.\n\n### Setup\n1. In Listmonk, create **transactional** templates with this link: `<a href=\"{{ .Tx.Data.unsubscribe_url }}\">Unsubscribe</a>`\n2. Create an API user with `subscribers:get`, `subscribers:manage`, `tx:send`, and view and manage access to the list. Save its name and token as Basic Auth in every Listmonk node.\n3. Add Postgres (13+, tested on 16, allowed to create tables) and SMTP credentials.\n4. Fill in **Sequence Settings**. `unsubscribe_url` is the production URL of **Unsubscribe Link Opened**; subscribers must be able to reach it.\n5. Activate, wait for the first run, then sign up with a new address.\n\n### Customization\n`wait_days` counts from the previous email; `0.5` is 12 hours. Edits to `steps` also apply to people midway. A new `list_id` gets its own first run; the same ID on another server is refused and reported. To resume someone on hold, set `status = 'active'` and `claimed_at = NULL` in `listmonk_sequence_members`; the same step is sent again.",
+        "width": 560,
+        "height": 820
+      }
+    },
+    {
+      "id": "z1-36",
+      "name": "Find Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -180
+      ],
+      "parameters": {
+        "content": "## Find new subscribers\nReads the list every 15 minutes. The first run only records who is already there. Later runs start the sequence for people not seen before, once they are allowed to get emails.",
+        "width": 2200,
+        "height": 360,
+        "color": 7
+      }
+    },
+    {
+      "id": "z1-37",
+      "name": "Send Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        260
+      ],
+      "parameters": {
+        "content": "## Send due emails one by one\nChecks each person in Listmonk right before sending, and stops for anyone unsubscribed, blocklisted or removed. Each wait starts when the previous email goes out, so a long outage never causes several emails at once.",
+        "width": 1980,
+        "height": 440,
+        "color": 7
+      }
+    },
+    {
+      "id": "z1-38",
+      "name": "Report Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        820
+      ],
+      "parameters": {
+        "content": "## Report problems by email\nGroups new problems into one email. If that email fails, the run shows an error and the report is sent on the next run.",
+        "width": 1140,
+        "height": 360,
+        "color": 7
+      }
+    },
+    {
+      "id": "z1-39",
+      "name": "Unsubscribe Section",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        1200
+      ],
+      "parameters": {
+        "content": "## Unsubscribe link\nOpening the link shows a button, so mail scanners cannot unsubscribe anyone. Pressing it, or the mail app's own one-click button, stops the sequence and unsubscribes the person in Listmonk. If that fails, they are asked to try again and the run shows an error.",
+        "width": 1820,
+        "height": 620,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Sequence Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sequence Settings": {
+      "main": [
+        [
+          {
+            "node": "Check Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Settings": {
+      "main": [
+        [
+          {
+            "node": "Create Tables If Missing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Tables If Missing": {
+      "main": [
+        [
+          {
+            "node": "Get List Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get List Settings": {
+      "main": [
+        [
+          {
+            "node": "Get All List Members",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Run Problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get All List Members": {
+      "main": [
+        [
+          {
+            "node": "Find Who Can Get Emails",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Run Problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Who Can Get Emails": {
+      "main": [
+        [
+          {
+            "node": "Save New Members",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Run Problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save New Members": {
+      "main": [
+        [
+          {
+            "node": "Same List as Before?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Same List as Before?": {
+      "main": [
+        [
+          {
+            "node": "Flag Interrupted Sends",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Run Problem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag Interrupted Sends": {
+      "main": [
+        [
+          {
+            "node": "Claim Next Due Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Next Due Email": {
+      "main": [
+        [
+          {
+            "node": "Is an Email Due?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is an Email Due?": {
+      "main": [
+        [
+          {
+            "node": "Check Subscriber Again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Unreported Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Subscriber Again": {
+      "main": [
+        [
+          {
+            "node": "Decide Whether to Send",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide Whether to Send": {
+      "main": [
+        [
+          {
+            "node": "Still Subscribed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still Subscribed?": {
+      "main": [
+        [
+          {
+            "node": "Send Email with Listmonk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Email Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email with Listmonk": {
+      "main": [
+        [
+          {
+            "node": "Read Send Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Send Result": {
+      "main": [
+        [
+          {
+            "node": "Save Email Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Email Result": {
+      "main": [
+        [
+          {
+            "node": "Keep Going?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Going?": {
+      "main": [
+        [
+          {
+            "node": "Claim Next Due Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Unreported Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Run Problem": {
+      "main": [
+        [
+          {
+            "node": "Get Unreported Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Unreported Problems": {
+      "main": [
+        [
+          {
+            "node": "Email Problem Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Problem Report": {
+      "main": [
+        [
+          {
+            "node": "Mark Problems Reported",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unsubscribe Link Opened": {
+      "main": [
+        [
+          {
+            "node": "Show Confirm Button",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop Sequence for This Person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stop Sequence for This Person": {
+      "main": [
+        [
+          {
+            "node": "Is the Link Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Show Try Again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is the Link Valid?": {
+      "main": [
+        [
+          {
+            "node": "Unsubscribe in Listmonk",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Show Link Not Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unsubscribe in Listmonk": {
+      "main": [
+        [
+          {
+            "node": "Did Listmonk Save It?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did Listmonk Save It?": {
+      "main": [
+        [
+          {
+            "node": "Show Unsubscribed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Failed Unsubscribe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Failed Unsubscribe": {
+      "main": [
+        [
+          {
+            "node": "Show Try Again",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Show Try Again": {
+      "main": [
+        [
+          {
+            "node": "Mark Run as Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {}
+}

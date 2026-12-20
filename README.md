@@ -25,6 +25,7 @@ Workflows published on [basitq.cloud/workflows](https://basitq.cloud/workflows).
 | [Postgres Job Queue with Retries and Dead Letter Table](workflows/postgres-job-queue-with-retries-and-dead-letter-table.json) | [basitq.cloud](https://basitq.cloud/workflows/postgres-job-queue-with-retries-and-dead-letter-table) |
 | [n8n Fill Excel Template Cells and Keep Formatting](workflows/n8n-fill-excel-template-cells-and-keep-formatting.json) | [basitq.cloud](https://basitq.cloud/workflows/n8n-fill-excel-template-cells-and-keep-formatting) |
 | [Listmonk Welcome Email Sequence for New Subscribers](workflows/listmonk-welcome-email-sequence-for-new-subscribers.json) | [basitq.cloud](https://basitq.cloud/workflows/listmonk-welcome-email-sequence-for-new-subscribers) |
+| [Nextcloud Tasks Default Reminder at Due Date](workflows/nextcloud-tasks-default-reminder-at-due-date.json) | [basitq.cloud](https://basitq.cloud/workflows/nextcloud-tasks-default-reminder-at-due-date) |
 
 ## Use one
 

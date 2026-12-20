@@ -1,0 +1,767 @@
+{
+  "name": "Nextcloud Tasks Default Reminder at Due Date",
+  "nodes": [
+    {
+      "id": "n1-01",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n1-02",
+      "name": "Reminder Settings",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "s1",
+              "name": "list_urls",
+              "type": "array",
+              "value": "[\n  \"https://YOUR_NEXTCLOUD_DOMAIN/remote.php/dav/calendars/USER/LIST/\"\n]"
+            },
+            {
+              "id": "s2",
+              "name": "remind_minutes_before",
+              "type": "number",
+              "value": 0
+            },
+            {
+              "id": "s3",
+              "name": "wait_after_edit_minutes",
+              "type": "number",
+              "value": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "n1-03",
+      "name": "Check Settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Stop with a clear message before anything is read or changed.\nconst s = $input.first().json;\nconst problems = [];\nconst whole = (v, max) => Number.isInteger(v) && v >= 0 && v <= max;\nif (!whole(s.remind_minutes_before, 40320)) problems.push('remind_minutes_before must be a whole number from 0 to 40320 (4 weeks)');\nif (!whole(s.wait_after_edit_minutes, 1440)) problems.push('wait_after_edit_minutes must be a whole number from 0 to 1440');\nconst urls = Array.isArray(s.list_urls) ? s.list_urls.map((u) => String(u).trim().replace(/\\/*$/, '/')) : [];\nif (!urls.length) problems.push('list_urls needs at least one task list');\nurls.forEach((u, i) => { if (!/^https?:\\/\\/[^\\s/]+\\/(\\S*\\/)?remote\\.php\\/dav\\/calendars\\/[^\\s/]+\\/[^\\s/]+\\/$/.test(u) || u.includes('YOUR_')) problems.push(`list_urls entry ${i + 1} must look like https://cloud.example.com/remote.php/dav/calendars/USER/LIST/`); });\nif (problems.length) throw new Error('Fix Reminder Settings: ' + problems.join('; '));\nreturn [{ json: { list_urls: [...new Set(urls)], remind_minutes_before: s.remind_minutes_before, wait_after_edit_minutes: s.wait_after_edit_minutes } }];"
+      }
+    },
+    {
+      "id": "n1-04",
+      "name": "Create Memory Table If Missing",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "resource": "table",
+        "operation": "create",
+        "tableName": "nextcloud_task_reminders",
+        "columns": {
+          "column": [
+            {
+              "name": "task_key",
+              "type": "string"
+            },
+            {
+              "name": "title",
+              "type": "string"
+            },
+            {
+              "name": "result",
+              "type": "string"
+            },
+            {
+              "name": "handled_at",
+              "type": "date"
+            }
+          ]
+        },
+        "options": {
+          "createIfNotExists": true
+        }
+      }
+    },
+    {
+      "id": "n1-05",
+      "name": "Load Handled Tasks",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "alwaysOutputData": true,
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Memory Table If Missing').first().json.id }}"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": []
+        },
+        "returnAll": true
+      }
+    },
+    {
+      "id": "n1-06",
+      "name": "One Item per Task List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return $('Check Settings').first().json.list_urls.map((list_url) => ({ json: { list_url } }));"
+      }
+    },
+    {
+      "id": "n1-07",
+      "name": "Read Task List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "method": "REPORT",
+        "url": "={{ $json.list_url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "nextCloudApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Depth",
+              "value": "1"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/xml; charset=utf-8",
+        "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\n  <d:prop><d:getetag/><d:current-user-privilege-set/><c:calendar-data/></d:prop>\n  <c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VTODO\"/></c:comp-filter></c:filter>\n</c:calendar-query>",
+        "options": {
+          "webdavMethods": true,
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "nextCloudApi": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "n1-08",
+      "name": "Pick Tasks Without Reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Decide for every task: add a reminder, only remember it, or leave it alone.\nconst s = $('Check Settings').first().json;\nconst handled = new Set($('Load Handled Tasks').all().map((r) => r.json.task_key).filter(Boolean));\nconst decode = (t) => t.replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, (m, c) => c.replace(/&/g, '&amp;')).replace(/&(#x[0-9a-f]+|#\\d+|lt|gt|quot|apos|amp);/gi, (m, e) => {\n  if (e[0] === '#') return String.fromCodePoint(/^#x/i.test(e) ? parseInt(e.slice(2), 16) : Number(e.slice(1)));\n  return { lt: '<', gt: '>', quot: '\"', apos: \"'\", amp: '&' }[e.toLowerCase()];\n});\nconst tag = (xml, name) => { const m = xml.match(new RegExp('<(?:[\\\\w-]+:)?' + name + '(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)</(?:[\\\\w-]+:)?' + name + '>')); return m ? decode(m[1]) : ''; };\n// The moment a task becomes overdue. A time zone name that n8n does not know is read as your own.\nconst overdueAt = (params, value) => {\n  const zone = (params.match(/TZID=\"?([^\";:]+)\"?/i) || [])[1];\n  if (/^\\d{8}$/.test(value)) return DateTime.fromFormat(value, 'yyyyMMdd', { zone: $now.zoneName }).plus({ days: 1 });\n  const utc = value.endsWith('Z');\n  const read = (z) => DateTime.fromFormat(value.replace('Z', ''), \"yyyyMMdd'T'HHmmss\", { zone: z });\n  const t = read(utc ? 'utc' : zone || $now.zoneName);\n  return t.isValid ? t : read($now.zoneName);\n};\nconst out = [], problems = [];\nconst seen = new Set();\n$input.all().forEach((item, i) => {\n  const list_url = s.list_urls[i], r = item.json;\n  const body = String(r.data ?? '');\n  if (r.statusCode !== 207 || !/multistatus/.test(body)) {\n    const why = r.statusCode === 401 ? 'user name or app password refused' : r.statusCode === 404 ? 'not found' : r.statusCode ? 'answer ' + r.statusCode : (r.error?.message || r.error || 'no answer');\n    problems.push(`cannot read ${list_url}: ${why}`);\n    return;\n  }\n  const origin = list_url.match(/^https?:\\/\\/[^/]+/)[0];\n  for (const response of body.split(/<(?:[\\w-]+:)?response>/).slice(1)) {\n    // Work on whole lines and only on the task itself: a time zone block has a \"last modified\" line of its own.\n    const lines = tag(response, 'calendar-data').replace(/\\r\\n|\\r|\\n/g, '\\n').replace(/\\n*$/, '').split('\\n');\n    const from = lines.findIndex((l) => /^BEGIN:VTODO\\s*$/i.test(l)), to = lines.findIndex((l) => /^END:VTODO\\s*$/i.test(l));\n    if (from < 0 || to < from) continue;\n    const props = {};\n    let depth = 0, last = '', hasReminder = false;\n    for (const l of lines.slice(from + 1, to)) {\n      if (/^[ \\t]/.test(l)) { if (last) props[last].text += l.slice(1); continue; } // folded line\n      last = '';\n      if (/^BEGIN:/i.test(l)) { depth++; hasReminder ||= /^BEGIN:VALARM\\s*$/i.test(l); continue; }\n      if (/^END:/i.test(l)) { depth--; continue; }\n      const name = (l.match(/^[\\w-]+(?=[;:])/) || [''])[0].toUpperCase();\n      if (depth === 0 && name && !props[name]) { last = name; props[name] = { text: l }; }\n    }\n    // Splits NAME;PARAM=\"a:b\":value into parameters and value.\n    const split = (name) => props[name]?.text.match(/^[\\w-]+((?:;(?:[^\":]|\"[^\"]*\")*)?):([\\s\\S]*)$/) || ['', '', ''];\n    const value = (name) => split(name)[2].trim();\n    const href = tag(response, 'href'), etag = tag(response, 'getetag'), uid = value('UID');\n    if (!href || !etag || !uid) continue;\n    // Nextcloud answers \"not found\" when a read-only task is saved, so look at the permission first.\n    if (!/<(?:[\\w-]+:)?write-content\\s*\\/>/.test(response)) { problems.push(`no permission to change tasks in ${list_url}: take it out of list_urls`); break; }\n    const task_key = origin + ' ' + uid;\n    if (handled.has(task_key) || seen.has(task_key)) continue;\n    const task = { task_key, title: value('SUMMARY').replace(/\\\\([,;\\\\])/g, '$1').slice(0, 200) };\n    if (hasReminder) { seen.add(task_key); out.push({ json: { ...task, add: false, result: 'already had a reminder' } }); continue; }\n    if (!/^\\d{8}(T\\d{6}Z?)?$/.test(value('DUE')) || lines.filter((l) => /^BEGIN:VTODO\\s*$/i.test(l)).length !== 1) continue;\n    if (/^(COMPLETED|CANCELLED)$/i.test(value('STATUS')) || value('COMPLETED') || value('PERCENT-COMPLETE') === '100' || /^CONFIDENTIAL$/i.test(value('CLASS'))) continue;\n    if (overdueAt(split('DUE')[1], value('DUE')) <= $now) continue;\n    const edited = DateTime.fromFormat(value('LAST-MODIFIED').replace('Z', ''), \"yyyyMMdd'T'HHmmss\", { zone: 'utc' });\n    if (edited.isValid && edited > $now.minus({ minutes: s.wait_after_edit_minutes })) continue;\n    // Insert text only; every other line of the task stays as it is.\n    const alarm = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:This is a todo reminder.', 'TRIGGER;RELATED=END:' + (s.remind_minutes_before ? `-PT${s.remind_minutes_before}M` : 'PT0S'), 'END:VALARM'];\n    const task_lines = lines.slice(from + 1, to).map((l) => (l === props['LAST-MODIFIED']?.text ? 'LAST-MODIFIED:' + $now.toUTC().toFormat(\"yyyyMMdd'T'HHmmss'Z'\") : l));\n    const changed = [...lines.slice(0, from + 1), ...task_lines, ...alarm, ...lines.slice(to), ''].join('\\r\\n');\n    seen.add(task_key);\n    out.push({ json: { ...task, add: true, result: 'reminder added', list_url, url: /^https?:/.test(href) ? href : origin + href, etag, ics: changed } });\n  }\n});\n// The first item always exists and carries the problems, so the last branch can report them.\nreturn [{ json: { add: false, task_key: '', problems } }, ...out];"
+      }
+    },
+    {
+      "id": "n1-09",
+      "name": "Reminder Missing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        -160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.add }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n1-10",
+      "name": "Save Task With Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        2160,
+        -260
+      ],
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "nextCloudApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "If-Match",
+              "value": "={{ $json.etag }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "text/calendar; charset=utf-8",
+        "body": "={{ $json.ics }}",
+        "options": {
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 100
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "nextCloudApi": {
+          "name": "Your credential"
+        }
+      }
+    },
+    {
+      "id": "n1-11",
+      "name": "Check Save Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        -260
+      ],
+      "parameters": {
+        "jsCode": "// 201/204: saved. 412/404: the task changed or moved meanwhile, the next run looks at it again. Anything else is a problem.\nconst tasks = $('Reminder Missing?').all(0);\nreturn $input.all().map((item, i) => {\n  const { task_key, title, result } = tasks[i].json;\n  const code = item.json.statusCode;\n  const problem = [200, 201, 204, 404, 412].includes(code) ? '' : `\"${title}\" not saved: ${code ? 'answer ' + code : item.json.error?.message || item.json.error || 'no answer'}`;\n  return { json: { task_key, title, result, saved: [200, 201, 204].includes(code), problem } };\n});"
+      }
+    },
+    {
+      "id": "n1-12",
+      "name": "Reminder Saved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        -260
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.saved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n1-13",
+      "name": "Already Had a Reminder?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        -60
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.task_key !== '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n1-14",
+      "name": "Remember Task",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2880,
+        -160
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Create Memory Table If Missing').first().json.id }}"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "task_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.task_key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task_key": "={{ $json.task_key }}",
+            "title": "={{ $json.title }}",
+            "result": "={{ $json.result }}",
+            "handled_at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "task_key",
+              "displayName": "task_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "result",
+              "displayName": "result",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "handled_at",
+              "displayName": "handled_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n1-15",
+      "name": "Collect Problems",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        160
+      ],
+      "parameters": {
+        "jsCode": "// Runs last. One bad list or task never blocks the others, but the run must not look successful.\nconst saved = $('Check Save Results').isExecuted ? $('Check Save Results').all().map((i) => i.json.problem).filter(Boolean) : [];\nconst problems = [...new Set([...$input.first().json.problems, ...saved])];\nreturn [{ json: { failed: problems.length > 0, text: problems.slice(0, 10).join('; ') + (problems.length > 10 ? `; and ${problems.length - 10} more` : '') } }];"
+      }
+    },
+    {
+      "id": "n1-16",
+      "name": "Any Problem?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2160,
+        160
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.failed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n1-17",
+      "name": "Show Problems",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        160
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "=Nextcloud reminders: {{ $json.text }}"
+      }
+    },
+    {
+      "id": "n1-n17",
+      "name": "Note Add a default reminder to every Nextclou",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -660,
+        -460
+      ],
+      "parameters": {
+        "content": "## Add a default reminder to every Nextcloud task\n\nNextcloud Tasks has no default reminder, so a task with only a due date does not alert your phone. This workflow adds it.\n\n### How it works\n1. Every 15 minutes it reads your task lists over CalDAV.\n2. Open tasks with a due date and no reminder get one, at the due time or earlier.\n3. The reminder is saved only if the task has not changed since it was read.\n4. Each task is handled once. If you remove a reminder, it stays removed.\n\n**The first run adds reminders to all matching tasks you already have.**\n\n### Setup\n1. In Nextcloud, create an app password under Settings > Security. Save it with your user name in a NextCloud API credential and select it in **Read Task List** and **Save Task With Reminder**.\n2. Fill in **Reminder Settings**. Each entry in `list_urls` looks like `https://cloud.example.com/remote.php/dav/calendars/USER/LIST/`. To get it, open the list's menu in Tasks and choose **Copy private link**.\n3. Set the workflow timezone to your own.\n4. Try a test list first, then activate.\n\n### Good to know\n- Your phone app must sync the list and support task reminders. The reminder is stored like one set in Nextcloud Tasks; no phone app was tested.\n- Nextcloud itself does not send task reminders.\n- A task due before the next run and phone sync can miss its alert.\n- All-day tasks use the time your app sets for them.\n- Skipped: overdue, completed, cancelled and confidential tasks, and repeating tasks with changed dates.\n- A task open in the browser may ask you to reload.\n- Tested with Nextcloud 35 and Tasks 0.18.1.\n\n### Customization\n`remind_minutes_before` moves the reminder earlier; if that moment has passed, your app decides what happens. `wait_after_edit_minutes` leaves recently edited tasks alone.",
+        "width": 600,
+        "height": 900
+      }
+    },
+    {
+      "id": "n1-n18",
+      "name": "Note Settings and memory",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -460
+      ],
+      "parameters": {
+        "content": "## Settings and memory\nThe data table `nextcloud_task_reminders` is created for you. It remembers every task that has had a reminder, so none is added twice. Delete a row to have that task handled again.",
+        "width": 1180,
+        "height": 800,
+        "color": 7
+      }
+    },
+    {
+      "id": "n1-n19",
+      "name": "Note Read the task lists",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1160,
+        -460
+      ],
+      "parameters": {
+        "content": "## Read the task lists\nOne request per list returns all its tasks. A list that cannot be read is reported at the end; the others carry on.",
+        "width": 700,
+        "height": 800,
+        "color": 7
+      }
+    },
+    {
+      "id": "n1-n20",
+      "name": "Note Add the missing reminders",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1880,
+        -460
+      ],
+      "parameters": {
+        "content": "## Add the missing reminders\nOnly the reminder and the \"last modified\" time are written. If a task changed in the meantime, Nextcloud refuses the save and the next run looks at it again. Problems end the run with an error that names them.",
+        "width": 1180,
+        "height": 800,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Reminder Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder Settings": {
+      "main": [
+        [
+          {
+            "node": "Check Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Settings": {
+      "main": [
+        [
+          {
+            "node": "Create Memory Table If Missing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Memory Table If Missing": {
+      "main": [
+        [
+          {
+            "node": "Load Handled Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Handled Tasks": {
+      "main": [
+        [
+          {
+            "node": "One Item per Task List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One Item per Task List": {
+      "main": [
+        [
+          {
+            "node": "Read Task List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Task List": {
+      "main": [
+        [
+          {
+            "node": "Pick Tasks Without Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Tasks Without Reminder": {
+      "main": [
+        [
+          {
+            "node": "Reminder Missing?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Collect Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder Missing?": {
+      "main": [
+        [
+          {
+            "node": "Save Task With Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Already Had a Reminder?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Task With Reminder": {
+      "main": [
+        [
+          {
+            "node": "Check Save Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Save Results": {
+      "main": [
+        [
+          {
+            "node": "Reminder Saved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder Saved?": {
+      "main": [
+        [
+          {
+            "node": "Remember Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Had a Reminder?": {
+      "main": [
+        [
+          {
+            "node": "Remember Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Problems": {
+      "main": [
+        [
+          {
+            "node": "Any Problem?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Problem?": {
+      "main": [
+        [
+          {
+            "node": "Show Problems",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {}
+}
